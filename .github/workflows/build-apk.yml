@@ -42,13 +42,7 @@ jobs:
           mkdir -p www
           [ -f index.html ] && cp index.html www/index.html
           if [ ! -f capacitor.config.json ]; then
-            cat <<'EOF' > capacitor.config.json
-{
-  "appId": "com.sprachassistant.app",
-  "appName": "Sprach Assistant",
-  "webDir": "www"
-}
-EOF
+            printf '{\n  "appId": "com.sprachassistant.app",\n  "appName": "Sprach Assistant",\n  "webDir": "www"\n}\n' > capacitor.config.json
           fi
           [ ! -d android ] && npx cap add android
           npx cap sync android
@@ -57,235 +51,229 @@ EOF
       - name: Patch TTS bridge in web code & copy assets
         shell: bash
         run: |
-          node <<'EOF'
-const fs = require("fs");
-const targets = ["www/index.html", "index.html", "android/app/src/main/assets/public/index.html"].filter(p => fs.existsSync(p));
-const startTag = "<!-- TTS_BRIDGE_START -->";
-const endTag = "<!-- TTS_BRIDGE_END -->";
+          cat <<'PATCH_SCRIPT' > patch.cjs
+          const fs = require("fs");
+          const targets = ["www/index.html", "index.html", "android/app/src/main/assets/public/index.html"].filter(p => fs.existsSync(p));
+          const startTag = "<!-- TTS_BRIDGE_START -->";
+          const endTag = "<!-- TTS_BRIDGE_END -->";
 
-const bridge = `
-${startTag}
-<script>
-(function () {
-  const capTTS = () => window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TextToSpeech;
-  const spoken = new Set();
-  let timer = null;
-  let speakQueue = Promise.resolve();
-  let observedEl = null;
-  let activeMic = null;
-  let micRecoveryTimer = null;
-  let diagPrinted = false;
-  window.__ttsSpeaking = false;
-  window.__ttsLastEnd = 0;
+          const bridge = [
+            "",
+            startTag,
+            "<script>",
+            "(function () {",
+            "  const capTTS = () => window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TextToSpeech;",
+            "  const spoken = new Set();",
+            "  let timer = null;",
+            "  let speakQueue = Promise.resolve();",
+            "  let observedEl = null;",
+            "  let activeMic = null;",
+            "  let micRecoveryTimer = null;",
+            "  let diagPrinted = false;",
+            "  window.__ttsSpeaking = false;",
+            "  window.__ttsLastEnd = 0;",
+            "  const findLogBox = () => {",
+            "    const els = Array.from(document.querySelectorAll('pre, textarea, div')).filter(el => el.tagName !== 'BODY' && el.tagName !== 'HTML');",
+            "    return els.find(el => /\\[\\d{2}:\\d{2}:\\d{2}\\]/.test(el.textContent || '')) || els.find(el => /\\b(log|output|ausgabe)\\b/i.test((el.id || '') + ' ' + (el.className || ''))) || null;",
+            "  };",
+            "  const appendLogLine = (prefix, msg) => {",
+            "    console.log(prefix, msg);",
+            "    const box = findLogBox();",
+            "    if (!box) return;",
+            "    const line = prefix + ' ' + msg;",
+            "    if (box.value !== undefined && box.tagName === 'TEXTAREA') {",
+            "      box.value += '\\n' + line;",
+            "    } else {",
+            "      const d = document.createElement('div');",
+            "      d.textContent = '\\n' + line;",
+            "      box.appendChild(d);",
+            "    }",
+            "  };",
+            "  const logDiag = (msg) => appendLogLine('[TTS]', msg);",
+            "  const logMic = (msg) => appendLogLine('[MIC]', msg);",
+            "  const printDiagOnce = () => {",
+            "    if (diagPrinted || !findLogBox()) return;",
+            "    diagPrinted = true;",
+            "    const hasSR = !!window.SpeechRecognition;",
+            "    const hasWK = !!window.webkitSpeechRecognition;",
+            "    const hasMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);",
+            "    logMic('Diag: SR=' + hasSR + ' WK=' + hasWK + ' Media=' + hasMedia);",
+            "  };",
+            "  const scheduleMicRecovery = () => {",
+            "    clearTimeout(micRecoveryTimer);",
+            "    micRecoveryTimer = setTimeout(() => {",
+            "      if (window.__ttsSpeaking) return;",
+            "      const rec = activeMic;",
+            "      if (!rec || typeof rec.start !== 'function') return;",
+            "      try {",
+            "        rec.start();",
+            "        logMic('Auto-Restart nach TTS');",
+            "      } catch (e) {",
+            "        logMic('Restart-ERR: ' + (e && e.message ? e.message : String(e)));",
+            "      }",
+            "    }, 900);",
+            "  };",
+            "  const wrapSpeechRecognition = () => {",
+            "    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;",
+            "    if (!SR || SR.__ttsWrapped) return;",
+            "    const Wrapped = function (...args) {",
+            "      const inst = new SR(...args);",
+            "      activeMic = inst;",
+            "      logMic('Instanz erstellt');",
+            "      const origStart = inst.start.bind(inst);",
+            "      inst.start = function (...sArgs) {",
+            "        if (window.__ttsSpeaking) {",
+            "          logMic('Start verzögert (TTS aktiv)');",
+            "          scheduleMicRecovery();",
+            "          return;",
+            "        }",
+            "        try {",
+            "          logMic('start()');",
+            "          return origStart(...sArgs);",
+            "        } catch (e) {",
+            "          logMic('Start-ERR: ' + (e && e.message ? e.message : String(e)));",
+            "        }",
+            "      };",
+            "      inst.addEventListener('error', (ev) => {",
+            "        const err = ev && ev.error ? ev.error : 'unknown';",
+            "        logMic('ERR: ' + err);",
+            "        if (err === 'audio-capture' || err === 'aborted' || err === 'network') {",
+            "          scheduleMicRecovery();",
+            "        }",
+            "      });",
+            "      inst.addEventListener('end', () => {",
+            "        logMic('end');",
+            "        if (window.__ttsSpeaking) scheduleMicRecovery();",
+            "      });",
+            "      return inst;",
+            "    };",
+            "    Wrapped.prototype = SR.prototype;",
+            "    Wrapped.__ttsWrapped = true;",
+            "    window.SpeechRecognition = Wrapped;",
+            "    if (window.webkitSpeechRecognition) window.webkitSpeechRecognition = Wrapped;",
+            "  };",
+            "  wrapSpeechRecognition();",
+            "  window.nativeSpeak = function (text) {",
+            "    if (!text) return Promise.resolve(false);",
+            "    const clean = String(text).replace(/\\s*°C/g, ' Grad').replace(/\\s+/g, ' ').trim();",
+            "    speakQueue = speakQueue.then(async () => {",
+            "      const tts = capTTS();",
+            "      if (!tts || typeof tts.speak !== 'function') {",
+            "        logDiag('Plugin fehlt');",
+            "        return false;",
+            "      }",
+            "      window.__ttsSpeaking = true;",
+            "      try {",
+            "        if (activeMic && typeof activeMic.abort === 'function') {",
+            "          try { activeMic.abort(); } catch (_) {}",
+            "        }",
+            "        await new Promise(r => setTimeout(r, 350));",
+            "        if (typeof tts.stop === 'function') await tts.stop().catch(() => {});",
+            "        await tts.speak({ text: clean, lang: 'de-DE', rate: 1.0, pitch: 1.0, volume: 1.0 });",
+            "        logDiag('OK: ' + clean.slice(0, 60));",
+            "        return true;",
+            "      } catch (e) {",
+            "        logDiag('ERR: ' + (e && e.message ? e.message : String(e)));",
+            "        return false;",
+            "      } finally {",
+            "        window.__ttsSpeaking = false;",
+            "        window.__ttsLastEnd = Date.now();",
+            "        window.dispatchEvent(new CustomEvent('tts:done'));",
+            "        scheduleMicRecovery();",
+            "      }",
+            "    });",
+            "    return speakQueue;",
+            "  };",
+            "  if ('speechSynthesis' in window) {",
+            "    const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);",
+            "    window.speechSynthesis.speak = function (utterance) {",
+            "      const text = utterance && utterance.text ? utterance.text.trim() : '';",
+            "      if (text) spoken.add(text);",
+            "      window.nativeSpeak(text).then((ok) => { if (!ok) origSpeak(utterance); });",
+            "    };",
+            "  }",
+            "  const scanLog = () => {",
+            "    const box = findLogBox();",
+            "    if (!box) return;",
+            "    const rawText = (box.innerText || box.textContent || '').replace(/\\s*°C/g, ' Grad');",
+            "    const lines = rawText.split(/\\r?\\n/);",
+            "    for (let i = 0; i < lines.length; i++) {",
+            "      const m = lines[i].match(/^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*(.+)$/);",
+            "      if (!m) continue;",
+            "      let text = m[1].trim();",
+            "      if (!text || text.startsWith('[TTS]') || text.startsWith('[MIC]') || /^(Du:|Standby\\b|Wake-Words\\b|Mikrofon\\b|Gehört\\b)/i.test(text)) continue;",
+            "      if (!/^(Wetter|Vorhersage)\\b/i.test(text)) continue;",
+            "      while (i + 1 < lines.length && !/^(\\[\\d{2}:\\d{2}:\\d{2}\\]|\\[TTS\\]|\\[MIC\\])/.test(lines[i + 1].trim())) {",
+            "        i++;",
+            "        text += ' ' + lines[i].trim();",
+            "      }",
+            "      text = text.replace(/\\s+/g, ' ').trim();",
+            "      if (!spoken.has(text)) {",
+            "        spoken.add(text);",
+            "        logDiag('Match Wetter');",
+            "        window.nativeSpeak(text);",
+            "      }",
+            "    }",
+            "  };",
+            "  const obs = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(scanLog, 250); });",
+            "  const attach = () => {",
+            "    wrapSpeechRecognition();",
+            "    printDiagOnce();",
+            "    const box = findLogBox();",
+            "    if (!box || box === observedEl) return;",
+            "    obs.disconnect();",
+            "    observedEl = box;",
+            "    obs.observe(box, { childList: true, subtree: true, characterData: true });",
+            "    logDiag('Log-Observer aktiv');",
+            "    scanLog();",
+            "  };",
+            "  window.addEventListener('DOMContentLoaded', () => { attach(); setTimeout(attach, 1200); });",
+            "  document.addEventListener('click', (ev) => {",
+            "    attach();",
+            "    const btn = ev.target && ev.target.closest('button');",
+            "    if (btn && /tts test/i.test(btn.textContent || '')) window.nativeSpeak('Test Sprachausgabe aktiv.');",
+            "  }, true);",
+            "})();",
+            "</script>",
+            endTag,
+            ""
+          ].join("\n");
 
-  const findLogBox = () => {
-    const els = Array.from(document.querySelectorAll("pre, textarea, div")).filter(el => el.tagName !== "BODY" && el.tagName !== "HTML");
-    return els.find(el => /\[\d{2}:\d{2}:\d{2}\]/.test(el.textContent || "")) || els.find(el => /\b(log|output|ausgabe)\b/i.test((el.id || "") + " " + (el.className || ""))) || null;
-  };
-
-  const appendLogLine = (prefix, msg) => {
-    console.log(prefix, msg);
-    const box = findLogBox();
-    if (!box) return;
-    const line = prefix + " " + msg;
-    if (box.value !== undefined && box.tagName === "TEXTAREA") {
-      box.value += "\n" + line;
-    } else {
-      const d = document.createElement("div");
-      d.textContent = "\n" + line;
-      box.appendChild(d);
-    }
-  };
-
-  const logDiag = (msg) => appendLogLine("[TTS]", msg);
-  const logMic = (msg) => appendLogLine("[MIC]", msg);
-
-  const printDiagOnce = () => {
-    if (diagPrinted || !findLogBox()) return;
-    diagPrinted = true;
-    const hasSR = !!window.SpeechRecognition;
-    const hasWK = !!window.webkitSpeechRecognition;
-    const hasMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-    logMic("Diag: SR=" + hasSR + " WK=" + hasWK + " Media=" + hasMedia);
-  };
-
-  const scheduleMicRecovery = () => {
-    clearTimeout(micRecoveryTimer);
-    micRecoveryTimer = setTimeout(() => {
-      if (window.__ttsSpeaking) return;
-      const rec = activeMic;
-      if (!rec || typeof rec.start !== "function") return;
-      try {
-        rec.start();
-        logMic("Auto-Restart nach TTS");
-      } catch (e) {
-        logMic("Restart-ERR: " + (e && e.message ? e.message : String(e)));
-      }
-    }, 900);
-  };
-
-  const wrapSpeechRecognition = () => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR || SR.__ttsWrapped) return;
-    const Wrapped = function (...args) {
-      const inst = new SR(...args);
-      activeMic = inst;
-      logMic("Instanz erstellt");
-      const origStart = inst.start.bind(inst);
-      inst.start = function (...sArgs) {
-        if (window.__ttsSpeaking) {
-          logMic("Start verzögert (TTS aktiv)");
-          scheduleMicRecovery();
-          return;
-        }
-        try {
-          logMic("start()");
-          return origStart(...sArgs);
-        } catch (e) {
-          logMic("Start-ERR: " + (e && e.message ? e.message : String(e)));
-        }
-      };
-      inst.addEventListener("error", (ev) => {
-        const err = ev && ev.error ? ev.error : "unknown";
-        logMic("ERR: " + err);
-        if (err === "audio-capture" || err === "aborted" || err === "network") {
-          scheduleMicRecovery();
-        }
-      });
-      inst.addEventListener("end", () => {
-        logMic("end");
-        if (window.__ttsSpeaking) scheduleMicRecovery();
-      });
-      return inst;
-    };
-    Wrapped.prototype = SR.prototype;
-    Wrapped.__ttsWrapped = true;
-    window.SpeechRecognition = Wrapped;
-    if (window.webkitSpeechRecognition) window.webkitSpeechRecognition = Wrapped;
-  };
-
-  wrapSpeechRecognition();
-
-  window.nativeSpeak = function (text) {
-    if (!text) return Promise.resolve(false);
-    const clean = String(text).replace(/\s*°C/g, " Grad").replace(/\s+/g, " ").trim();
-    speakQueue = speakQueue.then(async () => {
-      const tts = capTTS();
-      if (!tts || typeof tts.speak !== "function") {
-        logDiag("Plugin fehlt");
-        return false;
-      }
-      window.__ttsSpeaking = true;
-      try {
-        if (activeMic && typeof activeMic.abort === "function") {
-          try { activeMic.abort(); } catch (_) {}
-        }
-        await new Promise(r => setTimeout(r, 350));
-        if (typeof tts.stop === "function") await tts.stop().catch(() => {});
-        await tts.speak({ text: clean, lang: "de-DE", rate: 1.0, pitch: 1.0, volume: 1.0 });
-        logDiag("OK: " + clean.slice(0, 60));
-        return true;
-      } catch (e) {
-        logDiag("ERR: " + (e && e.message ? e.message : String(e)));
-        return false;
-      } finally {
-        window.__ttsSpeaking = false;
-        window.__ttsLastEnd = Date.now();
-        window.dispatchEvent(new CustomEvent("tts:done"));
-        scheduleMicRecovery();
-      }
-    });
-    return speakQueue;
-  };
-
-  if ("speechSynthesis" in window) {
-    const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
-    window.speechSynthesis.speak = function (utterance) {
-      const text = utterance && utterance.text ? utterance.text.trim() : "";
-      if (text) spoken.add(text);
-      window.nativeSpeak(text).then((ok) => { if (!ok) origSpeak(utterance); });
-    };
-  }
-
-  const scanLog = () => {
-    const box = findLogBox();
-    if (!box) return;
-    const rawText = (box.innerText || box.textContent || "").replace(/\s*°C/g, " Grad");
-    const lines = rawText.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(/^\[(\d{2}:\d{2}:\d{2})\]\s*(.+)$/);
-      if (!m) continue;
-      let text = m[1].trim();
-      if (!text || text.startsWith("[TTS]") || text.startsWith("[MIC]") || /^(Du:|Standby\b|Wake-Words\b|Mikrofon\b|Gehört\b)/i.test(text)) continue;
-      if (!/^(Wetter|Vorhersage)\b/i.test(text)) continue;
-      while (i + 1 < lines.length && !/^(\[\d{2}:\d{2}:\d{2}\]|\[TTS\]|\[MIC\])/.test(lines[i + 1].trim())) {
-        i++;
-        text += " " + lines[i].trim();
-      }
-      text = text.replace(/\s+/g, " ").trim();
-      if (!spoken.has(text)) {
-        spoken.add(text);
-        logDiag("Match Wetter");
-        window.nativeSpeak(text);
-      }
-    }
-  };
-
-  const obs = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(scanLog, 250); });
-  const attach = () => {
-    wrapSpeechRecognition();
-    printDiagOnce();
-    const box = findLogBox();
-    if (!box || box === observedEl) return;
-    obs.disconnect();
-    observedEl = box;
-    obs.observe(box, { childList: true, subtree: true, characterData: true });
-    logDiag("Log-Observer aktiv");
-    scanLog();
-  };
-
-  window.addEventListener("DOMContentLoaded", () => { attach(); setTimeout(attach, 1200); });
-  document.addEventListener("click", (ev) => {
-    attach();
-    const btn = ev.target && ev.target.closest("button");
-    if (btn && /tts test/i.test(btn.textContent || "")) window.nativeSpeak("Test Sprachausgabe aktiv.");
-  }, true);
-})();
-</script>
-${endTag}
-`;
-
-const blockRe = new RegExp(startTag + "[\\s\\S]*?" + endTag, "g");
-for (const file of targets) {
-  let html = fs.readFileSync(file, "utf8");
-  html = html.replace(blockRe, "");
-  if (/<\/head>/i.test(html)) {
-    html = html.replace(/<\/head>/i, bridge + "\n</head>");
-  } else if (html.includes("</body>")) {
-    html = html.replace("</body>", bridge + "\n</body>");
-  } else {
-    html = html + bridge;
-  }
-  fs.writeFileSync(file, html, "utf8");
-}
-EOF
+          const blockRe = new RegExp(startTag + "[\\s\\S]*?" + endTag, "g");
+          for (const file of targets) {
+            let html = fs.readFileSync(file, "utf8");
+            html = html.replace(blockRe, "");
+            if (/<\/head>/i.test(html)) {
+              html = html.replace(/<\/head>/i, bridge + "\n</head>");
+            } else if (html.includes("</body>")) {
+              html = html.replace("</body>", bridge + "\n</body>");
+            } else {
+              html = html + bridge;
+            }
+            fs.writeFileSync(file, html, "utf8");
+          }
+          PATCH_SCRIPT
+          node patch.cjs
+          rm -f patch.cjs
           npx cap copy android
 
       - name: Patch AndroidManifest
         shell: bash
         run: |
-          node <<'EOF'
-const fs = require("fs");
-const manifest = "android/app/src/main/AndroidManifest.xml";
-if (fs.existsSync(manifest)) {
-  let xml = fs.readFileSync(manifest, "utf8");
-  for (const perm of ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.INTERNET"]) {
-    const tag = `<uses-permission android:name="${perm}" />`;
-    if (!xml.includes(perm)) xml = xml.replace("<application", `${tag}\n    <application`);
-  }
-  fs.writeFileSync(manifest, xml, "utf8");
-}
-EOF
+          cat <<'MANIFEST_SCRIPT' > patch-manifest.cjs
+          const fs = require("fs");
+          const manifest = "android/app/src/main/AndroidManifest.xml";
+          if (fs.existsSync(manifest)) {
+            let xml = fs.readFileSync(manifest, "utf8");
+            for (const perm of ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.INTERNET"]) {
+              const tag = `<uses-permission android:name="${perm}" />`;
+              if (!xml.includes(perm)) xml = xml.replace("<application", `${tag}\n    <application`);
+            }
+            fs.writeFileSync(manifest, xml, "utf8");
+          }
+          MANIFEST_SCRIPT
+          node patch-manifest.cjs
+          rm -f patch-manifest.cjs
 
       - name: Build debug APK
         shell: bash

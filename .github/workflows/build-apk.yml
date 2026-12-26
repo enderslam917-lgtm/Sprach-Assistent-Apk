@@ -47,7 +47,7 @@ jobs:
           fi
           [ ! -d android ] && npx cap add android
           npx cap sync android
-      - name: Add microphone permission
+      - name: Add microphone permission & WebView audio patch
         shell: bash
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -60,6 +60,31 @@ jobs:
               fs.writeFileSync(p, s);
             ' "$MANIFEST"
           fi
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(p);
+                else if (entry.name === "MainActivity.java") {
+                  let s = fs.readFileSync(p, "utf8");
+                  if (!s.includes("RESOURCE_AUDIO_CAPTURE")) {
+                    s = s.replace(
+                      "import com.getcapacitor.BridgeActivity;",
+                      "import android.Manifest;\nimport android.content.pm.PackageManager;\nimport android.os.Bundle;\nimport android.webkit.PermissionRequest;\nimport android.webkit.WebChromeClient;\nimport androidx.core.app.ActivityCompat;\nimport androidx.core.content.ContextCompat;\nimport com.getcapacitor.BridgeActivity;"
+                    );
+                    s = s.replace(
+                      "public class MainActivity extends BridgeActivity {",
+                      "public class MainActivity extends BridgeActivity {\n  @Override public void onCreate(Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n    }\n    if (this.bridge != null && this.bridge.getWebView() != null) {\n      this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {\n        @Override public void onPermissionRequest(final PermissionRequest request) {\n          runOnUiThread(() -> {\n            for (String res : request.getResources()) {\n              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {\n                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});\n                return;\n              }\n            }\n            request.deny();\n          });\n        }\n      });\n    }\n  }"
+                    );
+                    fs.writeFileSync(p, s);
+                  }
+                }
+              }
+            }
+            if (fs.existsSync("android/app/src/main")) walk("android/app/src/main");
+          '
       - name: Build debug APK
         shell: bash
         run: |

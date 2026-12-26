@@ -811,6 +811,8 @@
       el.drawerBackdrop.classList.toggle("open", open);
       if (open) {
         populateVoices();
+        setTimeout(populateVoices, 250);
+        setTimeout(populateVoices, 900);
         updateBackupPreview();
       }
     }
@@ -893,28 +895,34 @@
     }
 
     function populateVoices() {
-      if (!("speechSynthesis" in window)) return;
-      const voices = window.speechSynthesis.getVoices();
-      const germanVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("de"));
+      if (!("speechSynthesis" in window)) {
+        el.voiceSelect.innerHTML = '<option value="">TTS nicht verfügbar</option>';
+        return;
+      }
+
+      const voices = window.speechSynthesis.getVoices() || [];
+      const germanVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("de"));
       const list = germanVoices.length ? germanVoices : voices;
 
+      const previousValue = el.voiceSelect.value || voiceSettings.voiceURI || "";
       el.voiceSelect.innerHTML = "";
+
       const autoOpt = document.createElement("option");
       autoOpt.value = "";
-      autoOpt.textContent = "Systemstandard (Deutsch)";
+      autoOpt.textContent = list.length
+        ? "Systemstandard (Deutsch)"
+        : "Systemstandard (Stimmen werden geladen...)";
       el.voiceSelect.appendChild(autoOpt);
 
-      list.forEach((v) => {
+      list.forEach((v, idx) => {
         const opt = document.createElement("option");
-        opt.value = v.voiceURI;
-        opt.textContent = `${v.name} (${v.lang})`;
+        opt.value = v.voiceURI || v.name || `voice-${idx}`;
+        opt.textContent = `${v.name || "Stimme"} (${v.lang || "auto"})`;
         el.voiceSelect.appendChild(opt);
       });
 
-      el.voiceSelect.value =
-        voiceSettings.voiceURI && list.some((v) => v.voiceURI === voiceSettings.voiceURI)
-          ? voiceSettings.voiceURI
-          : "";
+      const hasSaved = Array.from(el.voiceSelect.options).some((o) => o.value === previousValue);
+      el.voiceSelect.value = hasSaved ? previousValue : "";
     }
 
     function showToast(msg) {
@@ -1115,7 +1123,10 @@
       utter.pitch = voiceSettings.pitch;
 
       if (voiceSettings.voiceURI) {
-        const chosen = window.speechSynthesis.getVoices().find((v) => v.voiceURI === voiceSettings.voiceURI);
+        const voices = window.speechSynthesis.getVoices() || [];
+        const chosen = voices.find(
+          (v) => v.voiceURI === voiceSettings.voiceURI || v.name === voiceSettings.voiceURI
+        );
         if (chosen) utter.voice = chosen;
       }
 
@@ -2008,6 +2019,8 @@
     if ("speechSynthesis" in window) {
       populateVoices();
       window.speechSynthesis.onvoiceschanged = populateVoices;
+      window.speechSynthesis.addEventListener("voiceschanged", populateVoices);
+      setTimeout(populateVoices, 500);
     }
 
     syncWakeUi();

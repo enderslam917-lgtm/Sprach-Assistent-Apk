@@ -31,14 +31,14 @@ jobs:
         shell: bash
         run: |
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         shell: bash
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
+          if [ ! -f package.json ]; then
+            npm init -y > /dev/null
           fi
           npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
 
@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "Sprach Assistant" "com.sprachassistant.app" --web-dir www
+            npx cap init "Sprach Assistant" "com.sprachassistant.app" --web-dir=.
           fi
 
       - name: Add Android platform if missing
@@ -55,195 +55,17 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
+          npx cap sync android
 
-      - name: Sync web assets to Android
-        shell: bash
-        run: npx cap sync android
-
-      - name: Add NativeTts Capacitor plugin
-        shell: bash
-        run: |
-          MAIN_ACTIVITY=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
-          if [ -z "$MAIN_ACTIVITY" ]; then
-            echo "MainActivity.java not found"
-            exit 1
-          fi
-
-          PKG_DIR=$(dirname "$MAIN_ACTIVITY")
-          PKG_NAME=$(grep -m1 '^package ' "$MAIN_ACTIVITY" | sed -E 's/^package[[:space:]]+([^;]+);.*/\1/')
-          if [ -z "$PKG_NAME" ]; then
-            echo "Could not determine package name from $MAIN_ACTIVITY"
-            exit 1
-          fi
-
-          cat <<EOF > "$PKG_DIR/NativeTtsPlugin.java"
-          package $PKG_NAME;
-
-          import android.speech.tts.TextToSpeech;
-          import android.speech.tts.Voice;
-          import com.getcapacitor.JSArray;
-          import com.getcapacitor.JSObject;
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-          import java.util.Locale;
-          import java.util.Set;
-
-          @CapacitorPlugin(name = "NativeTts")
-          public class NativeTtsPlugin extends Plugin {
-              private TextToSpeech tts;
-              private boolean ready = false;
-
-              @Override
-              public void load() {
-                  tts = new TextToSpeech(getContext(), status -> {
-                      ready = (status == TextToSpeech.SUCCESS);
-                      if (ready && tts != null) {
-                          try {
-                              tts.setLanguage(Locale.GERMANY);
-                          } catch (Exception ignored) {}
-                      }
-                  });
-              }
-
-              @PluginMethod
-              public void isAvailable(PluginCall call) {
-                  JSObject ret = new JSObject();
-                  ret.put("available", ready && tts != null);
-                  call.resolve(ret);
-              }
-
-              @PluginMethod
-              public void getVoices(PluginCall call) {
-                  JSArray voicesArr = new JSArray();
-                  if (ready && tts != null) {
-                      try {
-                          Set<Voice> voices = tts.getVoices();
-                          if (voices != null) {
-                              for (Voice v : voices) {
-                                  if (v == null) continue;
-                                  JSObject item = new JSObject();
-                                  String lang = v.getLocale() != null ? v.getLocale().toLanguageTag() : "";
-                                  item.put("name", v.getName());
-                                  item.put("lang", lang);
-                                  item.put("label", (lang.isEmpty() ? "tts" : lang) + " - " + v.getName());
-                                  voicesArr.put(item);
-                              }
-                          }
-                      } catch (Exception ignored) {}
-                  }
-                  JSObject ret = new JSObject();
-                  ret.put("voices", voicesArr);
-                  call.resolve(ret);
-              }
-
-              @PluginMethod
-              public void speak(PluginCall call) {
-                  String text = call.getString("text", "");
-                  if (!ready || tts == null || text == null || text.trim().isEmpty()) {
-                      call.reject("TTS not ready or text empty");
-                      return;
-                  }
-                  double rateD = call.getDouble("rate", 1.0);
-                  double pitchD = call.getDouble("pitch", 1.0);
-                  String voiceName = call.getString("voiceName", "");
-
-                  float rate = rateD > 0 ? (float) rateD : 1.0f;
-                  float pitch = pitchD > 0 ? (float) pitchD : 1.0f;
-
-                  try {
-                      tts.setSpeechRate(rate);
-                      tts.setPitch(pitch);
-                      if (voiceName != null && !voiceName.isEmpty()) {
-                          Set<Voice> voices = tts.getVoices();
-                          if (voices != null) {
-                              for (Voice v : voices) {
-                                  if (voiceName.equals(v.getName())) {
-                                      tts.setVoice(v);
-                                      break;
-                                  }
-                              }
-                          }
-                      }
-                      tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native_tts_utterance");
-                      call.resolve();
-                  } catch (Exception e) {
-                      call.reject("TTS speak failed: " + e.getMessage());
-                  }
-              }
-
-              @Override
-              protected void handleOnDestroy() {
-                  if (tts != null) {
-                      try {
-                          tts.stop();
-                          tts.shutdown();
-                      } catch (Exception ignored) {}
-                      tts = null;
-                  }
-                  super.handleOnDestroy();
-              }
-          }
-          EOF
-
-          python3 - "$MAIN_ACTIVITY" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
-
-          path = Path(sys.argv[1])
-          src = path.read_text(encoding="utf-8")
-
-          if "registerPlugin(NativeTtsPlugin.class)" in src:
-              print("NativeTtsPlugin already registered")
-              sys.exit(0)
-
-          if "import android.os.Bundle;" not in src:
-              src = src.replace(
-                  "import com.getcapacitor.BridgeActivity;",
-                  "import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;",
-                  1,
-              )
-
-          on_create_pattern = re.compile(
-              r"(public\s+void\s+onCreate\s*\(\s*Bundle\s+\w+\s*\)\s*\{\s*super\.onCreate\([^)]*\);\s*)",
-              re.MULTILINE,
-          )
-          match = on_create_pattern.search(src)
-          if match:
-              insert_at = match.end()
-              src = src[:insert_at] + "\n    registerPlugin(NativeTtsPlugin.class);\n" + src[insert_at:]
-          else:
-              class_match = re.search(r"public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{", src)
-              if not class_match:
-                  raise RuntimeError("Could not locate MainActivity class body")
-              insert_at = class_match.end()
-              override_block = """
-          @Override
-          public void onCreate(Bundle savedInstanceState) {
-              super.onCreate(savedInstanceState);
-              registerPlugin(NativeTtsPlugin.class);
-          }
-          """
-              src = src[:insert_at] + override_block + src[insert_at:]
-
-          path.write_text(src, encoding="utf-8")
-          print("Registered NativeTtsPlugin in MainActivity.java")
-          PY
-
-      - name: Ensure Gradle wrapper is executable
-        shell: bash
-        run: chmod +x android/gradlew
-
-      - name: Build Debug APK
+      - name: Build debug APK
         shell: bash
         run: |
           cd android
+          chmod +x ./gradlew
           ./gradlew assembleDebug
 
-      - name: Upload Debug APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
+          name: sprach-assistant-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

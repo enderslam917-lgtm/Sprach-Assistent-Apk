@@ -30,7 +30,8 @@ jobs:
         shell: bash
         run: |
           [ ! -f package.json ] && npm init -y > /dev/null
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+                    npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor-community/text-to-speech
+
       - name: Init & sync Capacitor
         shell: bash
         run: |

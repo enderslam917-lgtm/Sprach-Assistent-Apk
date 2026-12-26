@@ -1,0 +1,73 @@
+name: build-android-apk
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+      - name: Setup Android SDK
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        shell: bash
+        run: |
+          [ ! -f package.json ] && npm init -y > /dev/null
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+      - name: Init & sync Capacitor
+        shell: bash
+        run: |
+          mkdir -p www
+          [ -f index.html ] && [ ! -f www/index.html ] && cp index.html www/
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.sprachassistant.app",
+            "appName": "Sprach Assistant",
+            "webDir": "www"
+          }
+          EOF
+          fi
+          [ ! -d android ] && npx cap add android
+          npx cap sync android
+      - name: Add microphone permission
+        shell: bash
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+            node -e '
+              const fs = require("fs");
+              const p = process.argv[1];
+              let s = fs.readFileSync(p, "utf8");
+              s = s.replace("<application", "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n    <application");
+              fs.writeFileSync(p, s);
+            ' "$MANIFEST"
+          fi
+      - name: Build debug APK
+        shell: bash
+        run: |
+          cd android
+          chmod +x ./gradlew
+          ./gradlew assembleDebug
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sprach-assistant-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

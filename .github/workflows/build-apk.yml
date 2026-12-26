@@ -1,99 +1,90 @@
-name: build-android-apk
+name: Build Debug APK
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
-
-permissions:
-  contents: read
+  push:
+    branches: [ main, master ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+
       - uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "21"
+
       - name: Setup Android SDK
         shell: bash
         run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "/usr/local/lib/android/sdk/platform-tools" >> $GITHUB_PATH
+
       - name: Install dependencies
         shell: bash
         run: |
           [ ! -f package.json ] && npm init -y > /dev/null
-                    npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor-community/text-to-speech
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor-community/text-to-speech
 
       - name: Init & sync Capacitor
         shell: bash
         run: |
           mkdir -p www
-          [ -f index.html ] && [ ! -f www/index.html ] && cp index.html www/
-          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.sprachassistant.app",
-            "appName": "Sprach Assistant",
-            "webDir": "www"
-          }
-          EOF
+          [ -f index.html ] && [ ! -f www/index.html ] && cp index.html www/index.html
+          if [ ! -f capacitor.config.json ]; then
+            node -e 'const fs = require("fs"); fs.writeFileSync("capacitor.config.json", JSON.stringify({ appId: "com.sprachassistant.app", appName: "Sprach Assistant", webDir: "www" }, null, 2));'
           fi
           [ ! -d android ] && npx cap add android
           npx cap sync android
-      - name: Add microphone permission & WebView audio patch
+
+      - name: Patch TTS bridge in web code
         shell: bash
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
-            node -e '
-              const fs = require("fs");
-              const p = process.argv[1];
-              let s = fs.readFileSync(p, "utf8");
-              s = s.replace("<application", "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n    <application");
-              fs.writeFileSync(p, s);
-            ' "$MANIFEST"
-          fi
           node -e '
             const fs = require("fs");
-            const path = require("path");
-            function walk(dir) {
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const p = path.join(dir, entry.name);
-                if (entry.isDirectory()) walk(p);
-                else if (entry.name === "MainActivity.java") {
-                  let s = fs.readFileSync(p, "utf8");
-                  if (!s.includes("RESOURCE_AUDIO_CAPTURE")) {
-                    s = s.replace(
-                      "import com.getcapacitor.BridgeActivity;",
-                      "import android.Manifest;\nimport android.content.pm.PackageManager;\nimport android.os.Bundle;\nimport android.webkit.PermissionRequest;\nimport android.webkit.WebChromeClient;\nimport androidx.core.app.ActivityCompat;\nimport androidx.core.content.ContextCompat;\nimport com.getcapacitor.BridgeActivity;"
-                    );
-                    s = s.replace(
-                      "public class MainActivity extends BridgeActivity {",
-                      "public class MainActivity extends BridgeActivity {\n  @Override public void onCreate(Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n    }\n    if (this.bridge != null && this.bridge.getWebView() != null) {\n      this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {\n        @Override public void onPermissionRequest(final PermissionRequest request) {\n          runOnUiThread(() -> {\n            for (String res : request.getResources()) {\n              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {\n                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});\n                return;\n              }\n            }\n            request.deny();\n          });\n        }\n      });\n    }\n  }"
-                    );
-                    fs.writeFileSync(p, s);
-                  }
-                }
+            const targets = ["www/index.html", "index.html"].filter(p => fs.existsSync(p));
+            const bridge = "\n<script>\n(function () {\n  const capTTS = () => window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TextToSpeech;\n  window.nativeSpeak = async function (text) {\n    if (!text) return false;\n    const tts = capTTS();\n    if (tts && typeof tts.speak === \"function\") {\n      try {\n        if (typeof tts.stop === \"function\") await tts.stop().catch(() => {});\n        await tts.speak({ text: String(text), lang: \"de-DE\", rate: 1.0, pitch: 1.0, volume: 1.0 });\n        return true;\n      } catch (err) {\n        console.error(\"Native TTS error:\", err);\n      }\n    }\n    return false;\n  };\n  if (\"speechSynthesis\" in window) {\n    const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);\n    window.speechSynthesis.speak = function (utterance) {\n      const text = utterance && utterance.text ? utterance.text : \"\";\n      window.nativeSpeak(text).then((ok) => {\n        if (!ok) origSpeak(utterance);\n      });\n    };\n  }\n  document.addEventListener(\"click\", (ev) => {\n    const btn = ev.target && ev.target.closest(\"button\");\n    if (btn && /tts test/i.test(btn.textContent || \"\")) {\n      const tts = capTTS();\n      if (!tts) {\n        console.warn(\"TextToSpeech plugin not registered in Capacitor.\");\n      } else {\n        window.nativeSpeak(\"Test Sprachausgabe aktiv.\");\n      }\n    }\n  }, true);\n})();\n</script>";
+            for (const file of targets) {
+              let html = fs.readFileSync(file, "utf8");
+              if (!html.includes("window.nativeSpeak")) {
+                html = html.includes("</body>") ? html.replace("</body>", bridge + "\n</body>") : html + bridge;
+                fs.writeFileSync(file, html, "utf8");
               }
             }
-            if (fs.existsSync("android/app/src/main")) walk("android/app/src/main");
           '
+
+      - name: Patch AndroidManifest & MainActivity
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifest = "android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifest)) {
+              let xml = fs.readFileSync(manifest, "utf8");
+              for (const perm of ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.INTERNET"]) {
+                const tag = `<uses-permission android:name="${perm}" />`;
+                if (!xml.includes(perm)) xml = xml.replace("<application", `${tag}\n    <application`);
+              }
+              fs.writeFileSync(manifest, xml, "utf8");
+            }
+          '
+
       - name: Build debug APK
         shell: bash
         run: |
           cd android
-          chmod +x ./gradlew
+          chmod +x gradlew
           ./gradlew assembleDebug
-      - name: Upload APK artifact
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: sprach-assistant-apk
+          name: app-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk

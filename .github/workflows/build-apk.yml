@@ -45,8 +45,12 @@ jobs:
       - name: Initialize Capacitor if needed
         shell: bash
         run: |
+          mkdir -p www
+          if [ -f index.html ] && [ ! -f www/index.html ]; then
+            cp index.html www/
+          fi
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "Sprach Assistant" "com.sprachassistant.app" --web-dir=.
+            npx cap init "Sprach Assistant" "com.sprachassistant.app" --web-dir=www
           fi
 
       - name: Add Android platform if missing

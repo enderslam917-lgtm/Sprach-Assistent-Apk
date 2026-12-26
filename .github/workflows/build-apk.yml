@@ -51,13 +51,19 @@ jobs:
       - name: Patch TTS bridge in web code & copy assets
         shell: bash
         run: |
+          set -e
           cat <<'PATCH_SCRIPT' > patch.cjs
           const fs = require("fs");
-          const targets = ["www/index.html", "index.html", "android/app/src/main/assets/public/index.html"].filter(p => fs.existsSync(p));
+          const targets = [
+            "www/index.html",
+            "index.html",
+            "android/app/src/main/assets/public/index.html"
+          ].filter(p => fs.existsSync(p));
+
           const startTag = "<!-- TTS_BRIDGE_START -->";
           const endTag = "<!-- TTS_BRIDGE_END -->";
 
-          const bridge = [
+          const lines = [
             "",
             startTag,
             "<script>",
@@ -204,7 +210,7 @@ jobs:
             "      const text = utterance && utterance.text ? utterance.text.trim() : '';",
             "      if (text) spoken.add(text);",
             "      window.nativeSpeak(text).then((ok) => { if (!ok) origSpeak(utterance); });",
-            "    };
+            "    };",
             "  }",
             "  const scanLog = () => {",
             "    const box = findLogBox();",
@@ -251,22 +257,24 @@ jobs:
             "</script>",
             endTag,
             ""
-          ].join("\n");
+          ];
+          const bridge = lines.join("\n");
 
-          const blockRe = new RegExp(startTag + "[\\s\\S]*?" + endTag, "g");
+          const blockRe = new RegExp(startTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\\s\\S]*?" + endTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
           for (const file of targets) {
             let html = fs.readFileSync(file, "utf8");
             html = html.replace(blockRe, "");
             if (/<\/head>/i.test(html)) {
               html = html.replace(/<\/head>/i, bridge + "\n</head>");
-            } else if (html.includes("</body>")) {
-              html = html.replace("</body>", bridge + "\n</body>");
+            } else if (/<\/body>/i.test(html)) {
+              html = html.replace(/<\/body>/i, bridge + "\n</body>");
             } else {
               html = html + bridge;
             }
             fs.writeFileSync(file, html, "utf8");
           }
           PATCH_SCRIPT
+          node --check patch.cjs
           node patch.cjs
           rm -f patch.cjs
           npx cap copy android
@@ -274,6 +282,7 @@ jobs:
       - name: Patch AndroidManifest
         shell: bash
         run: |
+          set -e
           cat <<'MANIFEST_SCRIPT' > patch-manifest.cjs
           const fs = require("fs");
           const manifest = "android/app/src/main/AndroidManifest.xml";
@@ -286,6 +295,7 @@ jobs:
             fs.writeFileSync(manifest, xml, "utf8");
           }
           MANIFEST_SCRIPT
+          node --check patch-manifest.cjs
           node patch-manifest.cjs
           rm -f patch-manifest.cjs
 
